@@ -281,6 +281,14 @@ func buildExplicitWaypointSegment(node *table.LsNode, explicitSID string, plane 
 			return nil, topologyLimitationf(reasonTEDDataIncomplete, "%w", err)
 		}
 
+		// The behavior and structure are the SID's own; the NAI (IPv6 Node ID) names the node, so it
+		// stays the node segment's address.
+		if ns, err := node.NodeSegment(plane); err == nil {
+			if nodeSeg, ok := ns.(table.SegmentSRv6); ok {
+				seg.LocalAddr = nodeSeg.LocalAddr
+			}
+		}
+
 		return seg, nil
 	case table.DPSRMPLS:
 		label, err := strconv.ParseUint(explicitSID, 10, 32)
