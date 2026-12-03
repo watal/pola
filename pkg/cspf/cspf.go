@@ -227,6 +227,13 @@ func buildSectionSegments(
 
 	sectionSegs = removeDuplicateFirst(fullList, sectionSegs)
 
+	// An explicit SRv6 SID reaches the waypoint by its locator, so the waypoint's node segment, the
+	// last one of the section, would only make the packet run End there first. SR-MPLS keeps it: a
+	// local label needs the node segment in front of it.
+	if wp.SID != "" && p.plane.DataPlane == table.DPSRv6 && len(sectionSegs) > 0 {
+		sectionSegs = sectionSegs[:len(sectionSegs)-1]
+	}
+
 	// The spf call above guarantees the node exists in the TED.
 	node, _ := nodeInTED(ted.Nodes, wp.RouterID)
 
