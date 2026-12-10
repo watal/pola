@@ -227,9 +227,7 @@ func buildSectionSegments(
 
 	sectionSegs = removeDuplicateFirst(fullList, sectionSegs)
 
-	// An explicit SRv6 SID reaches the waypoint by its locator, so the waypoint's node segment, the
-	// last one of the section, would only make the packet run End there first. SR-MPLS keeps it: a
-	// local label needs the node segment in front of it.
+	// Remove the waypoint's node segment when an explicit SRv6 SID is specified.
 	if wp.SID != "" && p.plane.DataPlane == table.DPSRv6 && len(sectionSegs) > 0 {
 		sectionSegs = sectionSegs[:len(sectionSegs)-1]
 	}
@@ -281,8 +279,7 @@ func buildExplicitWaypointSegment(node *table.LsNode, explicitSID string, plane 
 			return nil, topologyLimitationf(reasonTEDDataIncomplete, "%w", err)
 		}
 
-		// The behavior and structure are the SID's own; the NAI (IPv6 Node ID) names the node, so it
-		// stays the node segment's address.
+		// The NAI identifies the node, so retain the node segment's address.
 		if ns, err := node.NodeSegment(plane); err == nil {
 			if nodeSeg, ok := ns.(table.SegmentSRv6); ok {
 				seg.LocalAddr = nodeSeg.LocalAddr

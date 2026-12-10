@@ -508,7 +508,7 @@ func TestNewSegmentSRv6FromTED(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name: "a SID the node advertises takes the attributes of its own entry",
+			name: "an advertised SID uses its own TED attributes",
 			sid:  "2001:db8:0:b::",
 			node: &table.LsNode{
 				SRv6SIDs: []*table.LsSrv6SID{
@@ -533,7 +533,7 @@ func TestNewSegmentSRv6FromTED(t *testing.T) {
 			},
 		},
 		{
-			name: "a SID the node does not advertise takes the attributes of the node's first SID",
+			name: "an unadvertised SID uses the node's first SID attributes",
 			node: &table.LsNode{
 				SRv6SIDs: []*table.LsSrv6SID{
 					{
@@ -552,7 +552,7 @@ func TestNewSegmentSRv6FromTED(t *testing.T) {
 			},
 		},
 		{
-			name: "a SID the node does not advertise takes the attributes of the node's first SID of the algorithm",
+			name: "an unadvertised SID uses the first matching SID's attributes",
 			node: &table.LsNode{
 				SRv6SIDs: []*table.LsSrv6SID{
 					{Sids: []string{"2001:db8:0:b::"}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: 128}},

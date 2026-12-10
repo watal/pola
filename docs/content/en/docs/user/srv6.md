@@ -47,5 +47,4 @@ The gRPC `EndpointBehavior` message has three fields. `pola ted -j` additionally
 ## Limitations
 
 - CSPF outputs one SRv6 SID per hop; it does not pack uSIDs into containers.
-- For dynamic paths, CSPF uses the first advertised End or uN SID of each node for the requested algorithm (another SRv6 SID of that algorithm when it has none).
 - uSID support varies by vendor; see [Interoperability]({{< ref "/docs/user/interoperability" >}}).

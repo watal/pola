@@ -488,9 +488,8 @@ func (n *LsNode) nodeSegmentSRMPLS(af AddressFamily, algo Algorithm) (Segment, e
 }
 
 func (n *LsNode) nodeSegmentSRv6(algo Algorithm) (Segment, error) {
-	// The node segment is the node's End SID (or uN SID) of the algorithm. Service SIDs (End.X,
-	// End.DT6, SR-aware functions, ...) only serve as a fallback for a node that advertises no End
-	// SID, such as an egress node with only a decapsulation SID. The SIDs arrive in no stable order.
+	// Prefer an End/uN SID; otherwise, use the first matching SID.
+	// Advertisement order is not stable.
 	var fallback *LsSrv6SID
 
 	for _, srv6SID := range n.SRv6SIDs {
@@ -529,7 +528,6 @@ func (n *LsNode) ParticipatesIn(plane Plane) bool {
 	return slices.Contains(n.SRAlgorithms, plane.Algorithm)
 }
 
-// segmentOfSRv6SID is the segment of one SRv6 SID a node advertises.
 func segmentOfSRv6SID(srv6SID *LsSrv6SID) (Segment, error) {
 	sid, err := ParseSRv6SID(srv6SID.Sids[FirstSIDIndex])
 	if err != nil {

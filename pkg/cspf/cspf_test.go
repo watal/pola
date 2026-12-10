@@ -716,7 +716,6 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		t.Parallel()
 
 		s3, w3, d3 := srv6Node("S3", "2001:db8:1::"), srv6Node("W3", "2001:db8:2::"), srv6Node("D3", "2001:db8:3::")
-		// W3 advertises two service SIDs (SR-aware functions, Opaque) before its End SID.
 		service := func(sid string) *table.LsSrv6SID {
 			return &table.LsSrv6SID{
 				Sids:             []string{sid},
@@ -733,7 +732,6 @@ func TestWithLooseSourceRouting(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []table.Segment{srv6DefaultSeg("2001:db8:2::"), srv6DefaultSeg("2001:db8:3::")}, got)
 
-		// A waypoint naming one of those service SIDs gets it alone, with its own TED attributes.
 		waypoints := []table.Waypoint{{RouterID: "W3", SID: "2001:db8:2:b::"}}
 		got, err = cspf.Compute(ted, cspf.Request{Src: "S3", Dst: "D3", Waypoints: waypoints, Plane: scopeV6SRv6, Metric: table.IGPMetric})
 		require.NoError(t, err)

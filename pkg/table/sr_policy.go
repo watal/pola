@@ -243,9 +243,8 @@ const (
 	BehaviorOpaque uint16 = 0xFFFF
 )
 
-// isEndpointBehavior reports whether behavior is the Endpoint behavior ("End", RFC 8986 Section 4.1,
-// the SRv6 instantiation of a Prefix-SID) with its PSP / USP / USD flavors (codes 1-4 and 28-31), or
-// its NEXT-CSID flavor uN (RFC 9800): the behaviors that can serve as a node segment.
+// isEndpointBehavior reports whether behavior can serve as an SRv6 node segment:
+// End (including its flavors) or uN (RFC 9800).
 func isEndpointBehavior(behavior uint16) bool {
 	return (behavior >= BehaviorEND && behavior <= 0x0004) ||
 		(behavior >= 0x001C && behavior <= 0x001F) ||
@@ -372,13 +371,10 @@ func NewSegmentSRv6FromLsSrv6SID(sid SRv6SID, s *LsSrv6SID) (SegmentSRv6, error)
 	return seg, nil
 }
 
-// NewSegmentSRv6FromTED creates a new SRv6 segment with the given SID and fills its local address,
-// endpoint behavior and SID structure (RFC 9603 Section 4.3.1) from the TED entry of that SID on node
-// n, or from the node's first SRv6 SID of the algorithm when the node does not advertise it.
+// NewSegmentSRv6FromTED creates a segment using the SID's TED entry, falling back to the first
+// End/uN SID matching the algorithm, or the first matching SID if none exists.
 func NewSegmentSRv6FromTED(sid SRv6SID, n *LsNode, algo Algorithm) (SegmentSRv6, error) {
-	// Take the attributes from the TED entry of this SID; a SID the node does not advertise gets
-	// those of the node's first SID of the algorithm, as before.
-	var entry *LsSrv6SID
+	var fallback, nodeSID *LsSrv6SID
 
 	for _, srv6SID := range n.SRv6SIDs {
 		if srv6SID == nil || len(srv6SID.Sids) == 0 {
@@ -386,17 +382,27 @@ func NewSegmentSRv6FromTED(sid SRv6SID, n *LsNode, algo Algorithm) (SegmentSRv6,
 		}
 
 		if addr, err := netip.ParseAddr(srv6SID.Sids[FirstSIDIndex]); err == nil && addr == netip.Addr(sid) {
-			entry = srv6SID
-
-			break
+			return NewSegmentSRv6FromLsSrv6SID(sid, srv6SID)
 		}
 
-		if entry == nil && Algorithm(srv6SID.EndpointBehavior.Algorithm) == algo {
-			entry = srv6SID
+		if Algorithm(srv6SID.EndpointBehavior.Algorithm) != algo {
+			continue
+		}
+
+		if fallback == nil {
+			fallback = srv6SID
+		}
+
+		if nodeSID == nil && isEndpointBehavior(srv6SID.EndpointBehavior.Behavior) {
+			nodeSID = srv6SID
 		}
 	}
 
-	return NewSegmentSRv6FromLsSrv6SID(sid, entry)
+	if nodeSID != nil {
+		fallback = nodeSID
+	}
+
+	return NewSegmentSRv6FromLsSrv6SID(sid, fallback)
 }
 
 // SegmentSRMPLS represents an SR-MPLS segment.
