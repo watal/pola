@@ -134,6 +134,207 @@ func TestLsNodeNodeSegment(t *testing.T) {
 	}
 }
 
+func TestLsNodeLookupSRv6SID(t *testing.T) {
+	t.Parallel()
+
+	const (
+		explicitSID = "fc00:0:1:b::"
+		loopback    = "2001:db8::1"
+	)
+
+	sid := table.SRv6SID(netip.MustParseAddr(explicitSID))
+	structure := &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16}
+	ifaceID := func(v uint32) *uint32 { return &v }
+	nodeWith := func(sids []*table.LsSrv6SID, links ...*table.LsLink) *table.LsNode {
+		return &table.LsNode{
+			Prefixes: []*table.LsPrefix{{Prefix: netip.MustParsePrefix(loopback + "/128")}},
+			SRv6SIDs: sids,
+			Links:    links,
+		}
+	}
+	endX := func(behavior uint16, local, remote string, localID, remoteID *uint32) *table.LsLink {
+		return &table.LsLink{
+			Local:  table.LinkEndpoint{IPv6: netip.MustParseAddr(local), InterfaceID: localID},
+			Remote: table.LinkEndpoint{IPv6: netip.MustParseAddr(remote), InterfaceID: remoteID},
+			Srv6EndXSIDs: []*table.Srv6EndXSID{
+				nil,
+				{Sids: []string{explicitSID}, EndpointBehavior: table.EndpointBehavior{Behavior: behavior}, Srv6SIDStructure: structure},
+			},
+		}
+	}
+
+	tests := []struct {
+		name string
+		node *table.LsNode
+		want table.SegmentSRv6
+		// wantAdvertised and wantAdjacency default to an unadvertised SID.
+		wantAdvertised bool
+		wantAlgorithm  table.Algorithm
+		wantAdjacency  bool
+	}{
+		{
+			name: "an advertised SID keeps its own attributes with the node NAI",
+			node: nodeWith([]*table.LsSrv6SID{
+				nil,
+				{Sids: []string{}},
+				{Sids: []string{testInvalidAddr}},
+				{Sids: []string{testSRv6Addr}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND}},
+				{Sids: []string{explicitSID}, EndpointBehavior: table.EndpointBehavior{Behavior: 0x0012, Algorithm: 128}, SIDStructure: structure},
+			}),
+			want:           table.SegmentSRv6{Sid: sid, LocalAddr: netip.MustParseAddr(loopback), Behavior: 0x0012, Structure: structure},
+			wantAdvertised: true,
+			wantAlgorithm:  128,
+		},
+		{
+			name: "an advertised uN SID is a uSID",
+			node: nodeWith([]*table.LsSrv6SID{
+				{Sids: []string{explicitSID}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorUN}},
+			}),
+			want:           table.SegmentSRv6{Sid: sid, LocalAddr: netip.MustParseAddr(loopback), Behavior: table.BehaviorUN, USid: true},
+			wantAdvertised: true,
+		},
+		{
+			name: "an End.X SID has the adjacency NAI",
+			node: nodeWith(nil, nil, endX(table.BehaviorENDX, "2001:db8:12::1", "2001:db8:12::2", nil, nil)),
+			want: table.SegmentSRv6{
+				Sid:        sid,
+				LocalAddr:  netip.MustParseAddr("2001:db8:12::1"),
+				RemoteAddr: netip.MustParseAddr("2001:db8:12::2"),
+				Behavior:   table.BehaviorENDX,
+				Structure:  structure,
+			},
+			wantAdvertised: true,
+			wantAdjacency:  true,
+		},
+		{
+			name: "a link-local uA SID has the adjacency NAI scoped by interface IDs",
+			node: nodeWith(nil, endX(table.BehaviorUA, "fe80::1", "fe80::2", ifaceID(1), ifaceID(2))),
+			want: table.SegmentSRv6{
+				Sid:           sid,
+				LocalAddr:     netip.MustParseAddr("fe80::1"),
+				RemoteAddr:    netip.MustParseAddr("fe80::2"),
+				LocalIfaceID:  ifaceID(1),
+				RemoteIfaceID: ifaceID(2),
+				Behavior:      table.BehaviorUA,
+				Structure:     structure,
+				USid:          true,
+			},
+			wantAdvertised: true,
+			wantAdjacency:  true,
+		},
+		{
+			name:           "a link-local End.X SID without interface IDs has no NAI",
+			node:           nodeWith(nil, endX(table.BehaviorENDX, "fe80::1", "fe80::2", nil, nil)),
+			want:           table.SegmentSRv6{Sid: sid, Behavior: table.BehaviorENDX, Structure: structure},
+			wantAdvertised: true,
+			wantAdjacency:  true,
+		},
+		{
+			name: "an unadvertised SID is opaque with the node NAI",
+			node: nodeWith([]*table.LsSrv6SID{
+				{Sids: []string{testSRv6Addr}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND}, SIDStructure: structure},
+			}),
+			want: table.SegmentSRv6{Sid: sid, LocalAddr: netip.MustParseAddr(loopback), Behavior: table.BehaviorOpaque},
+		},
+		{
+			name: "a node without an IPv6 loopback has no NAI",
+			node: &table.LsNode{},
+			want: table.SegmentSRv6{Sid: sid, Behavior: table.BehaviorOpaque},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := tt.node.LookupSRv6SID(sid)
+			assert.Equal(t, tt.want, got.Segment)
+			assert.Equal(t, tt.wantAdvertised, got.Advertised)
+			assert.Equal(t, tt.wantAlgorithm, got.Algorithm)
+
+			if tt.wantAdjacency {
+				assert.Same(t, tt.node.Links[len(tt.node.Links)-1], got.Adjacency)
+			} else {
+				assert.Nil(t, got.Adjacency)
+			}
+		})
+	}
+}
+
+func TestLsNodeAdjSIDLink(t *testing.T) {
+	t.Parallel()
+
+	link := &table.LsLink{AdjSids: []table.AdjSID{{Family: table.AFIPv4, Sid: 24001}, {Family: table.AFIPv6, Sid: 24002}}}
+	node := &table.LsNode{Links: []*table.LsLink{nil, {}, link}}
+
+	got, adj, ok := node.AdjSIDLink(24002)
+	require.True(t, ok)
+	assert.Same(t, link, got)
+	assert.Equal(t, table.AdjSID{Family: table.AFIPv6, Sid: 24002}, adj)
+
+	_, _, ok = node.AdjSIDLink(24003)
+	assert.False(t, ok)
+}
+
+func TestLsNodeSRGBIndex(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		node      *table.LsNode
+		label     uint32
+		wantIndex uint32
+		wantOK    bool
+	}{
+		{"first label", &table.LsNode{SrgbBegin: 16000, SrgbEnd: 24000}, 16000, 0, true},
+		{"last label", &table.LsNode{SrgbBegin: 16000, SrgbEnd: 24000}, 23999, 7999, true},
+		{"below the SRGB", &table.LsNode{SrgbBegin: 16000, SrgbEnd: 24000}, 15999, 0, false},
+		{"at the SRGB end", &table.LsNode{SrgbBegin: 16000, SrgbEnd: 24000}, 24000, 0, false},
+		{"without an SRGB end", &table.LsNode{SrgbBegin: 16000}, 30000, 14000, true},
+		{"without an SRGB", &table.LsNode{}, 16000, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			index, ok := tt.node.SRGBIndex(tt.label)
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.wantIndex, index)
+		})
+	}
+}
+
+func TestLsNodePrefixSIDIndex(t *testing.T) {
+	t.Parallel()
+
+	node := &table.LsNode{Prefixes: []*table.LsPrefix{
+		nil,
+		{Prefix: netip.MustParsePrefix("2001:db8::1/128"), SIDs: []table.PrefixSID{{Index: 1}}},
+		{Prefix: netip.MustParsePrefix("192.0.2.1/32"), SIDs: []table.PrefixSID{{Index: 1, Algorithm: 128}, {Index: 2}}},
+	}}
+
+	tests := []struct {
+		name           string
+		index          uint32
+		plane          table.Plane
+		wantAdvertised bool
+		wantInPlane    bool
+	}{
+		{"matching family and algorithm", 2, planeIPv4SRMPLS, true, true},
+		{"one of several advertisements matches", 1, planeIPv6SRMPLS, true, true},
+		{"no advertisement matches the plane", 1, planeIPv4SRMPLS, true, false},
+		{"unadvertised index", 3, planeIPv4SRMPLS, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			advertised, inPlane := node.PrefixSIDIndex(tt.index, tt.plane)
+			assert.Equal(t, tt.wantAdvertised, advertised)
+			assert.Equal(t, tt.wantInPlane, inPlane)
+		})
+	}
+}
+
 func TestLsNodeNodeSegment_DualStackIsPlaneDeterministic(t *testing.T) {
 	t.Parallel()
 

@@ -72,12 +72,17 @@ func cspfInternalTestSRv6Node() *table.LsNode {
 	}
 }
 
-func cspfInternalTestSRv6DefaultSeg(sid string) table.SegmentSRv6 {
-	addr := netip.MustParseAddr(sid)
+var cspfInternalTestLoopback = netip.MustParseAddr("2001:db8:ffff::a")
 
+func cspfInternalTestWithLoopback(n *table.LsNode) *table.LsNode {
+	n.Prefixes = append(n.Prefixes, &table.LsPrefix{Prefix: netip.PrefixFrom(cspfInternalTestLoopback, 128)})
+
+	return n
+}
+
+func cspfInternalTestSRv6DefaultSeg(sid string) table.SegmentSRv6 {
 	return table.SegmentSRv6{
-		Sid:       table.SRv6SID(addr),
-		LocalAddr: addr,
+		Sid:       table.SRv6SID(netip.MustParseAddr(sid)),
 		Behavior:  table.BehaviorEND,
 		Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
 	}
@@ -403,35 +408,35 @@ func TestBuildWaypointSegment(t *testing.T) {
 			wantTopoReason: reasonTEDDataIncomplete,
 		},
 		{
-			name:        "explicit SID overrides the SID but keeps the node's SID structure",
-			node:        cspfInternalTestSRv6Node(),
+			// The NAI is the owner's IPv6 loopback (RFC 9603 §4.3.1), not the SID.
+			name:        "an unadvertised explicit SID is opaque and keeps the node NAI",
+			node:        cspfInternalTestWithLoopback(cspfInternalTestSRv6Node()),
 			explicitSID: cspfInternalTestOverrideSID,
 			scope:       cspfInternalTestPlaneV6SRv6,
 			want: table.SegmentSRv6{
 				Sid:       table.SRv6SID(netip.MustParseAddr(cspfInternalTestOverrideSID)),
-				LocalAddr: netip.MustParseAddr("2001:db8::a"),
-				Behavior:  table.BehaviorEND,
-				Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
+				LocalAddr: cspfInternalTestLoopback,
+				Behavior:  table.BehaviorOpaque,
 			},
 		},
 		{
 			// RFC 8986: BehaviorUN indicates a uSID carrier and must set USid=true.
-			name: "explicit SID on a uSID node sets the uSID flag",
-			node: &table.LsNode{
+			name: "an advertised uN explicit SID sets the uSID flag",
+			node: cspfInternalTestWithLoopback(&table.LsNode{
 				RouterID: "A",
 				SRv6SIDs: []*table.LsSrv6SID{
 					{
-						Sids:             []string{"2001:db8::a"},
+						Sids:             []string{cspfInternalTestOverrideSID},
 						EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorUN},
 						SIDStructure:     &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16, LocalArg: 0},
 					},
 				},
-			},
+			}),
 			explicitSID: cspfInternalTestOverrideSID,
 			scope:       cspfInternalTestPlaneV6SRv6,
 			want: table.SegmentSRv6{
 				Sid:       table.SRv6SID(netip.MustParseAddr(cspfInternalTestOverrideSID)),
-				LocalAddr: netip.MustParseAddr("2001:db8::a"),
+				LocalAddr: cspfInternalTestLoopback,
 				Behavior:  table.BehaviorUN,
 				Structure: &table.SIDStructure{LocalBlock: 32, LocalNode: 16, LocalFunc: 16},
 				USid:      true,
@@ -487,12 +492,14 @@ func TestBuildWaypointSegment(t *testing.T) {
 			wantErr:     "data plane must be specified to build a waypoint segment",
 		},
 		{
-			name:           "explicit SRv6 SID on a node without SRv6 SIDs is a topology limitation",
-			node:           &table.LsNode{RouterID: "1.1.1.1"},
-			explicitSID:    cspfInternalTestOverrideSID,
-			scope:          cspfInternalTestPlaneV6SRv6,
-			wantErr:        "no SRv6 SIDs available",
-			wantTopoReason: reasonTEDDataIncomplete,
+			name:        "explicit SRv6 SID on a node without SRv6 SIDs is opaque",
+			node:        &table.LsNode{RouterID: "1.1.1.1"},
+			explicitSID: cspfInternalTestOverrideSID,
+			scope:       cspfInternalTestPlaneV6SRv6,
+			want: table.SegmentSRv6{
+				Sid:      table.SRv6SID(netip.MustParseAddr(cspfInternalTestOverrideSID)),
+				Behavior: table.BehaviorOpaque,
+			},
 		},
 		{
 			name:        "empty SID on a non-participating Flex-Algo waypoint is rejected",
@@ -507,7 +514,7 @@ func TestBuildWaypointSegment(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := buildWaypointSegment(tt.node, tt.explicitSID, tt.scope)
+			got, egress, err := buildWaypointSegment(tt.node, tt.explicitSID, profile{plane: tt.scope}, nil)
 			if tt.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.wantErr)
@@ -526,6 +533,7 @@ func TestBuildWaypointSegment(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
+			assert.Same(t, tt.node, egress)
 		})
 	}
 }
@@ -614,4 +622,362 @@ func TestAppendIfNotDuplicate(t *testing.T) {
 			assert.Equal(t, tt.want, appendIfNotDuplicate(tt.list, tt.seg))
 		})
 	}
+}
+
+func TestResolveExplicitSRv6SID(t *testing.T) {
+	t.Parallel()
+
+	const (
+		nodeSID = "2001:db8:1::"
+		endXSID = "2001:db8:1:e::"
+	)
+
+	flexPlane := table.Plane{Family: table.AFIPv6, DataPlane: table.DPSRv6, Algorithm: 128}
+	flexProfile := profile{
+		plane:  flexPlane,
+		metric: table.IGPMetric,
+		fad:    &table.FlexAlgoDefinition{Algorithm: 128, ExcludeSRLG: []uint32{7}},
+	}
+	defaultProfile := profile{plane: cspfInternalTestPlaneV6SRv6, metric: table.IGPMetric}
+
+	type topology struct {
+		owner, neighbor *table.LsNode
+		network         map[string]*table.LsNode
+	}
+
+	build := func(algo table.Algorithm, neighborAlgos []table.Algorithm, link func(*table.LsLink)) topology {
+		owner := &table.LsNode{
+			RouterID:     "W",
+			SRAlgorithms: []table.Algorithm{128},
+			SRv6SIDs: []*table.LsSrv6SID{
+				{Sids: []string{nodeSID}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorEND, Algorithm: uint8(algo)}},
+			},
+		}
+		neighbor := &table.LsNode{RouterID: "N", SRAlgorithms: neighborAlgos}
+		l := &table.LsLink{
+			Local:   table.LinkEndpoint{Node: owner, IPv6: cspfInternalTestLocalIPv6},
+			Remote:  table.LinkEndpoint{Node: neighbor, IPv6: cspfInternalTestRemoteIPv6},
+			Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)},
+			Srv6EndXSIDs: []*table.Srv6EndXSID{
+				{Sids: []string{endXSID}, EndpointBehavior: table.EndpointBehavior{Behavior: table.BehaviorENDX, Algorithm: uint8(algo)}},
+			},
+		}
+
+		if link != nil {
+			link(l)
+		}
+
+		owner.Links = []*table.LsLink{l}
+
+		return topology{owner: owner, neighbor: neighbor, network: map[string]*table.LsNode{"W": owner, "N": neighbor}}
+	}
+
+	tests := []struct {
+		name           string
+		topo           topology
+		sid            string
+		p              profile
+		wantNeighbor   bool
+		wantErr        string
+		wantTopoReason string
+	}{
+		{
+			name: "an unadvertised SID is used without checks",
+			topo: build(0, nil, nil),
+			sid:  "2001:db8:1:ff::",
+			p:    flexProfile,
+		},
+		{
+			name: "an advertised SID of the plane's algorithm ends at its node",
+			topo: build(128, nil, nil),
+			sid:  nodeSID,
+			p:    flexProfile,
+		},
+		{
+			name:    "an advertised SID of another algorithm is rejected",
+			topo:    build(0, nil, nil),
+			sid:     nodeSID,
+			p:       flexProfile,
+			wantErr: "explicit SID 2001:db8:1:: is advertised for algorithm 0, not 128",
+		},
+		{
+			name:         "an End.X SID ends at its neighbor",
+			topo:         build(128, []table.Algorithm{128}, nil),
+			sid:          endXSID,
+			p:            flexProfile,
+			wantNeighbor: true,
+		},
+		{
+			name:    "an End.X SID over a link excluded by the FAD is rejected",
+			topo:    build(128, []table.Algorithm{128}, func(l *table.LsLink) { l.ASLA = []*table.ASLA{{Attributes: table.LinkAttributes{SRLGs: []uint32{7}}}} }),
+			sid:     endXSID,
+			p:       flexProfile,
+			wantErr: "explicit End.X SID 2001:db8:1:e:: uses a link outside the plane's topology",
+		},
+		{
+			name: "an End.X SID over a link outside the plane's family is rejected",
+			topo: build(0, nil, func(l *table.LsLink) {
+				l.Local.IPv6, l.Remote.IPv6 = netip.Addr{}, netip.Addr{}
+				l.Local.IPv4, l.Remote.IPv4 = cspfInternalTestLocalIPv4, cspfInternalTestRemoteIPv4
+			}),
+			sid:     endXSID,
+			p:       defaultProfile,
+			wantErr: "explicit End.X SID 2001:db8:1:e:: uses a link outside the plane's topology",
+		},
+		{
+			name: "an End.X SID whose neighbor is missing from the TED is a topology limitation",
+			topo: func() topology {
+				topo := build(0, nil, nil)
+				delete(topo.network, "N")
+
+				return topo
+			}(),
+			sid:            endXSID,
+			p:              defaultProfile,
+			wantErr:        "neighbor N of explicit End.X SID 2001:db8:1:e:: not found in TED",
+			wantTopoReason: reasonTEDDataIncomplete,
+		},
+		{
+			name:    "an End.X SID whose neighbor does not participate in the algorithm is rejected",
+			topo:    build(128, nil, nil),
+			sid:     endXSID,
+			p:       flexProfile,
+			wantErr: "neighbor N of explicit End.X SID 2001:db8:1:e:: does not participate in algorithm 128",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			sid := table.SRv6SID(netip.MustParseAddr(tt.sid))
+			got, egress, err := resolveExplicitSRv6SID(tt.topo.owner, sid, tt.p, tt.topo.network)
+
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+
+				if tt.wantTopoReason != "" {
+					var topoErr *TopologyLimitationError
+					require.ErrorAs(t, err, &topoErr)
+					assert.Equal(t, tt.wantTopoReason, topoErr.Reason)
+				} else {
+					var inputErr *InvalidInputError
+					require.ErrorAs(t, err, &inputErr)
+				}
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.topo.owner.LookupSRv6SID(sid).Segment, got)
+
+			wantEgress := tt.topo.owner
+			if tt.wantNeighbor {
+				wantEgress = tt.topo.neighbor
+			}
+
+			assert.Same(t, wantEgress, egress)
+		})
+	}
+}
+
+func TestResolveExplicitSRMPLSLabel(t *testing.T) {
+	t.Parallel()
+
+	const (
+		srgbBegin = 16000
+		adjLabel  = 24001
+	)
+
+	flexPlane := table.Plane{Family: table.AFIPv4, DataPlane: table.DPSRMPLS, Algorithm: 128}
+	flexProfile := profile{plane: flexPlane, metric: table.IGPMetric, fad: &table.FlexAlgoDefinition{Algorithm: 128}}
+	defaultProfile := profile{plane: cspfInternalTestPlaneV4SRMPLS, metric: table.IGPMetric}
+
+	type topology struct {
+		owner, neighbor *table.LsNode
+		network         map[string]*table.LsNode
+	}
+
+	prefix := func(addr string, index uint32, algo table.Algorithm) *table.LsPrefix {
+		return &table.LsPrefix{Prefix: netip.MustParsePrefix(addr), SIDs: []table.PrefixSID{{Index: index, Algorithm: algo}}}
+	}
+
+	build := func(adj table.AdjSID, neighborPrefixes []*table.LsPrefix, neighborAlgos []table.Algorithm) topology {
+		owner := &table.LsNode{
+			RouterID:     "W",
+			SrgbBegin:    srgbBegin,
+			SrgbEnd:      srgbBegin + 8000,
+			SRAlgorithms: []table.Algorithm{128},
+			Prefixes:     []*table.LsPrefix{prefix("192.0.2.1/32", 1, 0)},
+		}
+		neighbor := &table.LsNode{RouterID: "N", SrgbBegin: srgbBegin, Prefixes: neighborPrefixes, SRAlgorithms: neighborAlgos}
+		owner.Links = []*table.LsLink{{
+			Local:   table.LinkEndpoint{Node: owner, IPv4: cspfInternalTestLocalIPv4},
+			Remote:  table.LinkEndpoint{Node: neighbor, IPv4: cspfInternalTestRemoteIPv4},
+			Metrics: []*table.Metric{table.NewMetric(table.IGPMetric, 1)},
+			AdjSids: []table.AdjSID{adj},
+		}}
+
+		return topology{owner: owner, neighbor: neighbor, network: map[string]*table.LsNode{"W": owner, "N": neighbor}}
+	}
+	adjV4 := table.AdjSID{Family: table.AFIPv4, Sid: adjLabel}
+
+	tests := []struct {
+		name           string
+		topo           topology
+		label          uint32
+		p              profile
+		wantNeighbor   bool
+		wantErr        string
+		wantTopoReason string
+	}{
+		{
+			name:  "a label outside the SRGB that is not an Adj-SID is used without checks",
+			topo:  build(adjV4, nil, nil),
+			label: 30000,
+			p:     flexProfile,
+		},
+		{
+			name:  "an unadvertised Prefix-SID label is used without checks",
+			topo:  build(adjV4, nil, nil),
+			label: srgbBegin + 99,
+			p:     flexProfile,
+		},
+		{
+			name:  "the waypoint's own Prefix-SID ends at the waypoint",
+			topo:  build(adjV4, nil, nil),
+			label: srgbBegin + 1,
+			p:     defaultProfile,
+		},
+		{
+			name:         "another node's Prefix-SID ends at that node",
+			topo:         build(adjV4, []*table.LsPrefix{prefix("192.0.2.2/32", 2, 0)}, nil),
+			label:        srgbBegin + 2,
+			p:            defaultProfile,
+			wantNeighbor: true,
+		},
+		{
+			name:    "a Prefix-SID of another algorithm is rejected",
+			topo:    build(adjV4, []*table.LsPrefix{prefix("192.0.2.2/32", 2, 0)}, []table.Algorithm{128}),
+			label:   srgbBegin + 2,
+			p:       flexProfile,
+			wantErr: "explicit label 16002 is a Prefix-SID of N outside algorithm 128 for ipv4",
+		},
+		{
+			name:    "a Prefix-SID of another family is rejected",
+			topo:    build(adjV4, []*table.LsPrefix{prefix("2001:db8::2/128", 2, 0)}, nil),
+			label:   srgbBegin + 2,
+			p:       defaultProfile,
+			wantErr: "explicit label 16002 is a Prefix-SID of N outside algorithm 0 for ipv4",
+		},
+		{
+			name:    "a Prefix-SID owner that does not participate in the algorithm is rejected",
+			topo:    build(adjV4, []*table.LsPrefix{prefix("192.0.2.2/32", 2, 128)}, nil),
+			label:   srgbBegin + 2,
+			p:       flexProfile,
+			wantErr: "owner N of explicit label 16002 does not participate in algorithm 128",
+		},
+		{
+			name:           "a Prefix-SID index advertised by two nodes is a topology limitation",
+			topo:           build(adjV4, []*table.LsPrefix{prefix("192.0.2.2/32", 1, 0)}, nil),
+			label:          srgbBegin + 1,
+			p:              defaultProfile,
+			wantErr:        "explicit label 16001 is the Prefix-SID of both N and W",
+			wantTopoReason: reasonTEDDataIncomplete,
+		},
+		{
+			name:         "an Adj-SID ends at its neighbor",
+			topo:         build(adjV4, nil, []table.Algorithm{128}),
+			label:        adjLabel,
+			p:            flexProfile,
+			wantNeighbor: true,
+		},
+		{
+			name:         "an Adj-SID of an unspecified family is accepted",
+			topo:         build(table.AdjSID{Sid: adjLabel}, nil, nil),
+			label:        adjLabel,
+			p:            defaultProfile,
+			wantNeighbor: true,
+		},
+		{
+			name:    "an Adj-SID of another family is rejected",
+			topo:    build(table.AdjSID{Family: table.AFIPv6, Sid: adjLabel}, nil, nil),
+			label:   adjLabel,
+			p:       defaultProfile,
+			wantErr: "explicit Adj-SID 24001 is advertised for ipv6, not ipv4",
+		},
+		{
+			name:    "an Adj-SID over a link outside the plane's family is rejected",
+			topo:    build(table.AdjSID{Sid: adjLabel}, nil, nil),
+			label:   adjLabel,
+			p:       profile{plane: cspfInternalTestPlaneV6SRMPLS, metric: table.IGPMetric},
+			wantErr: "explicit Adj-SID 24001 uses a link outside the plane's topology",
+		},
+		{
+			name:    "an Adj-SID whose neighbor does not participate in the algorithm is rejected",
+			topo:    build(adjV4, nil, nil),
+			label:   adjLabel,
+			p:       flexProfile,
+			wantErr: "neighbor N of explicit Adj-SID 24001 does not participate in algorithm 128",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, egress, err := resolveExplicitSRMPLSLabel(tt.topo.owner, tt.label, tt.p, tt.topo.network)
+
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+
+				if tt.wantTopoReason != "" {
+					var topoErr *TopologyLimitationError
+					require.ErrorAs(t, err, &topoErr)
+					assert.Equal(t, tt.wantTopoReason, topoErr.Reason)
+				} else {
+					var inputErr *InvalidInputError
+					require.ErrorAs(t, err, &inputErr)
+				}
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, table.NewSegmentSRMPLS(tt.label), got)
+
+			wantEgress := tt.topo.owner
+			if tt.wantNeighbor {
+				wantEgress = tt.topo.neighbor
+			}
+
+			assert.Same(t, wantEgress, egress)
+		})
+	}
+}
+
+func TestPrefixSIDOwner_SkipsNilNodes(t *testing.T) {
+	t.Parallel()
+
+	owner := cspfInternalTestSRMPLSNode("A", 5)
+	network := map[string]*table.LsNode{"NIL": nil, "A": owner}
+
+	got, err := prefixSIDOwner(network, 5, 16005, cspfInternalTestPlaneV4SRMPLS)
+	require.NoError(t, err)
+	assert.Same(t, owner, got)
+}
+
+func TestAdjacencyNeighbor_UnknownRemoteNode(t *testing.T) {
+	t.Parallel()
+
+	a := cspfInternalTestNodeWithoutSID("A")
+	link := &table.LsLink{Local: table.LinkEndpoint{Node: a}}
+	p := profile{plane: cspfInternalTestPlaneV4SRMPLS}
+
+	_, err := adjacencyNeighbor(a, link, "End.X SID 2001:db8::1", p, map[string]*table.LsNode{"A": a})
+	require.ErrorContains(t, err, "neighbor of explicit End.X SID 2001:db8::1 is unknown")
+
+	var topoLimit *TopologyLimitationError
+	require.ErrorAs(t, err, &topoLimit)
+	assert.Equal(t, reasonTEDDataIncomplete, topoLimit.Reason)
 }

@@ -82,18 +82,14 @@ func Compute(ted *table.LsTED, req Request) ([]table.Segment, error) {
 		}
 	}
 
-	fullList := []table.Segment{}
+	fullList := make([]table.Segment, 0, len(req.Waypoints))
 	prev := req.Src
 
 	for _, wp := range req.Waypoints {
-		sectionSegs, seg, err := buildSectionSegments(prev, wp, profile, ted, fullList)
+		fullList, prev, err = appendWaypointSection(fullList, prev, wp, profile, ted)
 		if err != nil {
 			return nil, err
 		}
-
-		fullList = append(fullList, sectionSegs...)
-		fullList = appendIfNotDuplicate(fullList, seg)
-		prev = wp.RouterID
 	}
 
 	// spf includes the destination SID when present. Do not append another one;
@@ -213,94 +209,243 @@ func newNode(id string, cost uint32, nodeSeg table.Segment) *node {
 	}
 }
 
-func buildSectionSegments(
+// appendWaypointSection appends the path from prev to wp and returns the
+// starting router ID of the next section.
+func appendWaypointSection(
+	fullList []table.Segment,
 	prev string,
 	wp table.Waypoint,
 	p profile,
 	ted *table.LsTED,
-	fullList []table.Segment,
-) (sectionSegs []table.Segment, waypointSeg table.Segment, err error) {
-	sectionSegs, err = spf(prev, wp.RouterID, p, ted.Nodes)
+) ([]table.Segment, string, error) {
+	sectionSegs, err := spf(prev, wp.RouterID, p, ted.Nodes)
 	if err != nil {
-		return nil, nil, fmt.Errorf("CSPF failed between %s and %s: %w", prev, wp.RouterID, err)
+		return nil, "", fmt.Errorf("CSPF failed between %s and %s: %w", prev, wp.RouterID, err)
 	}
 
-	sectionSegs = removeDuplicateFirst(fullList, sectionSegs)
-
-	// Remove the waypoint's node segment when an explicit SRv6 SID is specified.
+	// spf ends a non-empty section with the waypoint's node segment. An explicit
+	// SRv6 SID is local to the waypoint, so it also steers there and replaces it.
 	if wp.SID != "" && p.plane.DataPlane == table.DPSRv6 && len(sectionSegs) > 0 {
 		sectionSegs = sectionSegs[:len(sectionSegs)-1]
 	}
 
-	// The spf call above guarantees the node exists in the TED.
+	sectionSegs = removeDuplicateFirst(fullList, sectionSegs)
+
 	node, _ := nodeInTED(ted.Nodes, wp.RouterID)
 
-	waypointSeg, err = buildWaypointSegment(node, wp.SID, p.plane)
+	seg, egress, err := buildWaypointSegment(node, wp.SID, p, ted.Nodes)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to build segment for waypoint %s: %w", wp.RouterID, err)
+		return nil, "", fmt.Errorf("failed to build segment for waypoint %s: %w", wp.RouterID, err)
 	}
 
-	return sectionSegs, waypointSeg, nil
+	fullList = append(fullList, sectionSegs...)
+
+	return appendIfNotDuplicate(fullList, seg), egress.RouterID, nil
 }
 
-func buildWaypointSegment(node *table.LsNode, explicitSID string, plane table.Plane) (table.Segment, error) {
+// buildWaypointSegment also returns the node where the next section starts.
+func buildWaypointSegment(
+	node *table.LsNode,
+	explicitSID string,
+	p profile,
+	network map[string]*table.LsNode,
+) (table.Segment, *table.LsNode, error) {
 	if explicitSID != "" {
-		return buildExplicitWaypointSegment(node, explicitSID, plane)
+		return buildExplicitWaypointSegment(node, explicitSID, p, network)
 	}
 
+	plane := p.plane
 	if plane.Algorithm.IsFlexAlgo() && !node.ParticipatesIn(plane) {
-		return nil, invalidInputf("waypoint router %s does not participate in algorithm %s", node.RouterID, plane.Algorithm)
+		return nil, nil, invalidInputf("waypoint router %s does not participate in algorithm %s", node.RouterID, plane.Algorithm)
 	}
 
 	seg, err := node.NodeSegment(plane)
 	if err != nil {
-		return nil, topologyLimitationf(reasonTEDDataIncomplete, "%w", err)
+		return nil, nil, topologyLimitationf(reasonTEDDataIncomplete, "%w", err)
 	}
 
-	return seg, nil
+	return seg, node, nil
 }
 
-// buildExplicitWaypointSegment parses and validates a waypoint SID.
-func buildExplicitWaypointSegment(node *table.LsNode, explicitSID string, plane table.Plane) (table.Segment, error) {
-	switch plane.DataPlane {
+// buildExplicitWaypointSegment parses and resolves an explicit waypoint SID.
+func buildExplicitWaypointSegment(
+	node *table.LsNode,
+	explicitSID string,
+	p profile,
+	network map[string]*table.LsNode,
+) (table.Segment, *table.LsNode, error) {
+	switch p.plane.DataPlane {
 	case table.DPSRv6:
 		addr, err := netip.ParseAddr(explicitSID)
 		if err != nil {
-			return nil, invalidInputf("invalid explicit SID %q: %w", explicitSID, err)
+			return nil, nil, invalidInputf("invalid explicit SID %q: %w", explicitSID, err)
 		}
 
 		sid, err := table.ParseSRv6SID(addr.Unmap().String())
 		if err != nil {
-			return nil, invalidInputf("explicit SID %q must be an IPv6 SRv6 SID: %w", explicitSID, err)
+			return nil, nil, invalidInputf("explicit SID %q must be an IPv6 SRv6 SID: %w", explicitSID, err)
 		}
 
-		seg, err := table.NewSegmentSRv6FromTED(sid, node, plane.Algorithm)
-		if err != nil {
-			return nil, topologyLimitationf(reasonTEDDataIncomplete, "%w", err)
-		}
-
-		// The NAI identifies the node, so retain the node segment's address.
-		if ns, err := node.NodeSegment(plane); err == nil {
-			if nodeSeg, ok := ns.(table.SegmentSRv6); ok {
-				seg.LocalAddr = nodeSeg.LocalAddr
-			}
-		}
-
-		return seg, nil
+		return resolveExplicitSRv6SID(node, sid, p, network)
 	case table.DPSRMPLS:
 		label, err := strconv.ParseUint(explicitSID, 10, 32)
 		if err != nil {
-			return nil, invalidInputf("invalid explicit SID %q: %w", explicitSID, err)
+			return nil, nil, invalidInputf("invalid explicit SID %q: %w", explicitSID, err)
 		}
 
 		if label > uint64(table.MPLSLabelMax) {
-			return nil, invalidInputf("explicit SID %q exceeds the maximum SR-MPLS label %d", explicitSID, table.MPLSLabelMax)
+			return nil, nil, invalidInputf("explicit SID %q exceeds the maximum SR-MPLS label %d", explicitSID, table.MPLSLabelMax)
 		}
 
-		return table.NewSegmentSRMPLS(uint32(label)), nil
+		return resolveExplicitSRMPLSLabel(node, uint32(label), p, network)
 	default:
-		return nil, invalidInputf("data plane must be specified to build a waypoint segment")
+		return nil, nil, invalidInputf("data plane must be specified to build a waypoint segment")
 	}
+}
+
+// resolveExplicitSRv6SID rejects SIDs that steer traffic outside the plane:
+// the SID's algorithm selects the topology (RFC 9352), and End.X forces its
+// link and neighbor into the path (RFC 9350 §11.1, §13).
+// Unadvertised SIDs are used as is.
+func resolveExplicitSRv6SID(
+	node *table.LsNode,
+	sid table.SRv6SID,
+	p profile,
+	network map[string]*table.LsNode,
+) (table.Segment, *table.LsNode, error) {
+	local := node.LookupSRv6SID(sid)
+	if !local.Advertised {
+		return local.Segment, node, nil
+	}
+
+	if local.Algorithm != p.plane.Algorithm {
+		return nil, nil, invalidInputf("explicit SID %s is advertised for algorithm %s, not %s", sid, local.Algorithm, p.plane.Algorithm)
+	}
+
+	if local.Adjacency == nil {
+		return local.Segment, node, nil
+	}
+
+	neighbor, err := adjacencyNeighbor(node, local.Adjacency, "End.X SID "+sid.String(), p, network)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return local.Segment, neighbor, nil
+}
+
+// resolveExplicitSRMPLSLabel resolves advertised Adj-SIDs and Prefix-SIDs.
+// Adj-SIDs force their link and neighbor into the path; Prefix-SIDs steer to
+// their advertising node. Adj-SIDs have no algorithm in BGP-LS, so only their
+// address family is checked. Unadvertised labels are used as is.
+func resolveExplicitSRMPLSLabel(
+	node *table.LsNode,
+	label uint32,
+	p profile,
+	network map[string]*table.LsNode,
+) (table.Segment, *table.LsNode, error) {
+	seg := table.NewSegmentSRMPLS(label)
+
+	if link, adj, ok := node.AdjSIDLink(label); ok {
+		desc := fmt.Sprintf("Adj-SID %d", label)
+		if adj.Family != table.AFUnspecified && adj.Family != p.plane.Family {
+			return nil, nil, invalidInputf("explicit %s is advertised for %s, not %s", desc, adj.Family, p.plane.Family)
+		}
+
+		neighbor, err := adjacencyNeighbor(node, link, desc, p, network)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return seg, neighbor, nil
+	}
+
+	index, ok := node.SRGBIndex(label)
+	if !ok {
+		return seg, node, nil
+	}
+
+	owner, err := prefixSIDOwner(network, index, label, p.plane)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if owner == nil {
+		return seg, node, nil
+	}
+
+	return seg, owner, nil
+}
+
+// prefixSIDOwner returns the node advertising index, or nil if none does.
+func prefixSIDOwner(network map[string]*table.LsNode, index, label uint32, plane table.Plane) (*table.LsNode, error) {
+	var owner *table.LsNode
+
+	inPlane := false
+
+	for _, n := range network {
+		if n == nil {
+			continue
+		}
+
+		advertised, nodeInPlane := n.PrefixSIDIndex(index, plane)
+		if !advertised {
+			continue
+		}
+
+		if owner != nil {
+			a, b := min(owner.RouterID, n.RouterID), max(owner.RouterID, n.RouterID)
+			return nil, topologyLimitationf(reasonTEDDataIncomplete, "explicit label %d is the Prefix-SID of both %s and %s", label, a, b)
+		}
+
+		owner, inPlane = n, nodeInPlane
+	}
+
+	if owner == nil {
+		return nil, nil
+	}
+
+	if !inPlane {
+		return nil, invalidInputf("explicit label %d is a Prefix-SID of %s outside algorithm %s for %s",
+			label, owner.RouterID, plane.Algorithm, plane.Family)
+	}
+
+	if !owner.ParticipatesIn(plane) {
+		return nil, invalidInputf("owner %s of explicit label %d does not participate in algorithm %s",
+			owner.RouterID, label, plane.Algorithm)
+	}
+
+	return owner, nil
+}
+
+// adjacencyNeighbor returns the neighbor forced into the path by an adjacency
+// SID, after checking that the link and neighbor belong to the plane's topology
+// (RFC 9350 §11.1, §13).
+func adjacencyNeighbor(
+	node *table.LsNode,
+	link *table.LsLink,
+	desc string,
+	p profile,
+	network map[string]*table.LsNode,
+) (*table.LsNode, error) {
+	if !p.linkEligible(node, link) {
+		return nil, invalidInputf("explicit %s uses a link outside the plane's topology", desc)
+	}
+
+	if link.Remote.Node == nil {
+		return nil, topologyLimitationf(reasonTEDDataIncomplete, "neighbor of explicit %s is unknown", desc)
+	}
+
+	neighbor, ok := nodeInTED(network, link.Remote.Node.RouterID)
+	if !ok {
+		return nil, topologyLimitationf(reasonTEDDataIncomplete, "neighbor %s of explicit %s not found in TED", link.Remote.Node.RouterID, desc)
+	}
+
+	if !neighbor.ParticipatesIn(p.plane) {
+		return nil, invalidInputf("neighbor %s of explicit %s does not participate in algorithm %s", neighbor.RouterID, desc, p.plane.Algorithm)
+	}
+
+	return neighbor, nil
 }
 
 func removeDuplicateFirst(fullList, section []table.Segment) []table.Segment {
