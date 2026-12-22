@@ -2,7 +2,8 @@ version: 2
 
 before:
   hooks:
-    - go mod tidy
+    # Fail instead of releasing from a tree whose go.mod is not tidy.
+    - go mod tidy -diff
 builds:
   - id: pola
     main: ./cmd/pola/
@@ -17,7 +18,7 @@ builds:
       - arm
       - arm64
 
-  - id: gobgpd
+  - id: polad
     main: ./cmd/polad/
     binary: polad
     ldflags:
