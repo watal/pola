@@ -1,0 +1,8 @@
+{
+  "name": "pola-markdownlint",
+  "private": true,
+  "description": "markdownlint-cli pinned for make lint-markdown; Dependabot keeps it up to date.",
+  "devDependencies": {
+    "markdownlint-cli": "0.50.1"
+  }
+}

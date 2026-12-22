@@ -4,7 +4,7 @@
 
 # Pola PCE
 
-[![Linter](https://github.com/nttcom/pola/actions/workflows/ci.yml/badge.svg)](https://github.com/nttcom/pola/actions)
+[![CI](https://github.com/nttcom/pola/actions/workflows/ci.yml/badge.svg)](https://github.com/nttcom/pola/actions/workflows/ci.yml)
 [![Releaser](https://github.com/nttcom/pola/actions/workflows/release.yml/badge.svg)](https://github.com/nttcom/pola/actions/workflows/release.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/nttcom/pola.svg)](https://pkg.go.dev/github.com/nttcom/pola)
 [![Go version](https://img.shields.io/github/go-mod/go-version/nttcom/pola)](https://go.dev/)

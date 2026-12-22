@@ -24,6 +24,9 @@ docs/packages/hugoautogen/hugo_packagemeta.json
 docs/public/
 docs/resources/
 
+# Development tools
+tools/markdownlint/node_modules/
+
 # Other
 .DS_Store
 *.swp

@@ -20,9 +20,10 @@ permissions:
   contents: read
 
 # Never cancel a deployment mid-flight; queue it behind the running one.
+# Superseded pull request builds are cancelled.
 concurrency:
   group: pages-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:

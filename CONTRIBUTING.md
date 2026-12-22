@@ -24,8 +24,9 @@ make help
 
 ### Initial Setup
 
-Install development tools for linting, formatting, and proto checks.
-Requires Go, npm, uv and the [GitHub CLI](https://cli.github.com/) (logged in with `gh auth login`).
+Go tools (golangci-lint, buf, actionlint, pinact, ...) are pinned in [tools/go.mod](tools/go.mod) and built on first use.
+`make setup` installs the rest: ruff (through uv), markdownlint (through npm) and the `gh actions-lock` extension.
+It requires Go, uv, npm and the [GitHub CLI](https://cli.github.com/) (logged in with `gh auth login`).
 
 ```bash
 make setup
@@ -37,18 +38,18 @@ make setup
 # Build binaries (bin/pola, bin/polad)
 make build
 
-# Run formatters and auto-fixes
+# Format, and apply automatic fixes (also updates actions and actions.lock)
 make fmt
 make fix
 
-# Run linters
+# Run every linter
 make lint
 
-# Run Go unit tests
-make test
+# Verify generated files: protobuf code, go.mod tidiness, license reports
+make check
 
-# Run unit tests with race detector
-make test-race
+# Run unit tests with the race detector in every Go module
+make test
 
 # Run unit tests and print a coverage summary
 make test-coverage
@@ -65,19 +66,14 @@ make test-coverage-diff
 # Generate protobuf code
 make proto
 
-# Verify generated protobuf code is up to date
-make check-proto
-
-# Regenerate the third-party license file (run after adding/updating dependencies)
-make licenses
-
-# Run go mod tidy in the root and examples modules, then regenerate the license files
+# Run go mod tidy in every Go module, then regenerate the license files
+# (run after adding or updating dependencies)
 make sync-deps
 
 # Regenerate .github/workflows/actions.lock (run after adding or changing a `uses:` entry)
 make actions-lock
 
-# Run the local checks (CI also runs these, except check-proto)
+# Run everything CI runs
 make ci
 ```
 
@@ -134,12 +130,12 @@ See [test/README.md](test/README.md) for details.
 ### Dependencies and GitHub Actions
 
 * Workflows pin every action to a full commit SHA with its version in a trailing comment
-  (`actions/checkout@<sha> # v7.0.1`); `make lint-actions` checks this with pinact.
+  (`actions/checkout@<sha> # v7.0.1`); `make lint-workflows` checks this with pinact.
 * [.github/workflows/actions.lock](.github/workflows/actions.lock) also records the commit, owner id and repository id
   of every action, including the actions they call in turn, and the runner executes the locked commit.
   Never edit it by hand: after adding or changing a `uses:` entry, run `make actions-lock`
   (`gh actions-lock` rewrites SHA pins to tags, so the target pins them back and re-keys the lockfile by SHA).
-  CI fails if the lockfile does not match the workflows.
+  CI fails if the lockfile does not match the workflows (`make lint-actions-lock`).
 * The **Dependabot Sync** workflow finishes Dependabot PRs and pushes the result to the PR branch:
   * Go modules: Dependabot only updates the root `go.mod`, while `examples/` replaces `github.com/nttcom/pola` with `../`,
     so it runs `make sync-deps`.

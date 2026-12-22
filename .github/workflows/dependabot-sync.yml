@@ -69,7 +69,6 @@ jobs:
         if: startsWith(github.head_ref, 'dependabot/github_actions/')
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           gh extension install github/gh-actions-lock --pin "$(make -s print-ACTIONS_LOCK_VERSION)"
           make actions-lock
@@ -80,7 +79,7 @@ jobs:
           HAS_PUSH_TOKEN: ${{ secrets.DEPENDABOT_PUSH_TOKEN != '' }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
-          git add -- go.mod go.sum examples/go.mod examples/go.sum licenses/ .github/workflows/
+          git add -- go.mod go.sum examples/go.mod examples/go.sum tools/go.mod tools/go.sum licenses/ .github/workflows/
           if git diff --cached --quiet; then
             echo "Nothing to sync."
             exit 0

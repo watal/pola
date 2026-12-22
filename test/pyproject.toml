@@ -10,3 +10,8 @@ dependencies = [
     "pytest-xdist>=3.6.1",
     "paramiko>=4.0.0"
 ]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.16.3",
+]

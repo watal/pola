@@ -1,18 +1,65 @@
+# Updates wait for a cooldown before Dependabot proposes them, so a
+# compromised release has time to be noticed and yanked. Security updates are
+# not delayed. docs/ is updated by hand on purpose: see docs/README.md.
 version: 2
 updates:
-  - package-ecosystem: "docker"
-    directory: "/build/package"
+  - package-ecosystem: gomod
+    directory: /
     schedule:
-      interval: "weekly"
-  - package-ecosystem: "github-actions"
-    directory: "/"
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      golang-x:
+        patterns:
+          - golang.org/x/*
+      grpc-protobuf:
+        patterns:
+          - google.golang.org/grpc
+          - google.golang.org/protobuf
+          - google.golang.org/genproto/*
+
+  # Development tools (tool directives); one PR a week for all of them.
+  - package-ecosystem: gomod
+    directory: /tools
     schedule:
-      interval: "weekly"
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      tools:
+        patterns:
+          - "*"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       codeql-action:
         patterns:
-          - "github/codeql-action/*"
-  - package-ecosystem: "gomod"
-    directory: "/"
+          - github/codeql-action
+
+  - package-ecosystem: docker
+    directory: /build/package
     schedule:
-      interval: "weekly"
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  # Scenario test dependencies and ruff.
+  - package-ecosystem: uv
+    directory: /test
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: npm
+    directory: /tools/markdownlint
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
