@@ -151,7 +151,13 @@ jobs:
       - name: Verify actions are pinned to SHAs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: make lint-actions
+        run: make lint-actions-pin
+
+      # Downloads a checksum-verified gh-actions-lock and runs --verify. Its
+      # version comment also sets ACTIONS_LOCK_VERSION in the Makefile, so a
+      # Dependabot bump updates CI and local runs together.
+      - name: Verify actions.lock
+        uses: github/gh-actions-lock@5fa07d19c267d19e29f4341f10fdf7f516375038 # verify/v0.5.1
 
   govulncheck:
     name: Vulnerability Scan

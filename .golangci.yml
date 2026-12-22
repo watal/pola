@@ -214,7 +214,7 @@ linters:
       - path: ^tools/coverage-diff/
         linters:
           - gosec
-      - path: ^(cmd/pola|cmd/polad|tools/coverage-diff)/main\.go$
+      - path: ^(cmd/pola|cmd/polad|tools/[^/]+)/main\.go$
         linters:
           - forbidigo
       # Examples are standalone demos and intentionally use stdout directly.

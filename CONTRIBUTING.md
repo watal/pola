@@ -25,6 +25,7 @@ make help
 ### Initial Setup
 
 Install development tools for linting, formatting, and proto checks.
+Requires Go, npm, uv and the [GitHub CLI](https://cli.github.com/) (logged in with `gh auth login`).
 
 ```bash
 make setup
@@ -69,6 +70,12 @@ make check-proto
 
 # Regenerate the third-party license file (run after adding/updating dependencies)
 make licenses
+
+# Run go mod tidy in the root and examples modules, then regenerate the license files
+make sync-deps
+
+# Regenerate .github/workflows/actions.lock (run after adding or changing a `uses:` entry)
+make actions-lock
 
 # Run the local checks (CI also runs these, except check-proto)
 make ci
@@ -123,6 +130,24 @@ make test-scenario-parallel
 ```
 
 See [test/README.md](test/README.md) for details.
+
+### Dependencies and GitHub Actions
+
+* Workflows pin every action to a full commit SHA with its version in a trailing comment
+  (`actions/checkout@<sha> # v7.0.1`); `make lint-actions` checks this with pinact.
+* [.github/workflows/actions.lock](.github/workflows/actions.lock) also records the commit, owner id and repository id
+  of every action, including the actions they call in turn, and the runner executes the locked commit.
+  Never edit it by hand: after adding or changing a `uses:` entry, run `make actions-lock`
+  (`gh actions-lock` rewrites SHA pins to tags, so the target pins them back and re-keys the lockfile by SHA).
+  CI fails if the lockfile does not match the workflows.
+* The **Dependabot Sync** workflow finishes Dependabot PRs and pushes the result to the PR branch:
+  * Go modules: Dependabot only updates the root `go.mod`, while `examples/` replaces `github.com/nttcom/pola` with `../`,
+    so it runs `make sync-deps`.
+  * GitHub Actions: it runs `make actions-lock` so the lockfile matches the new SHA pins.
+
+  Maintainers store a fine-grained personal access token with *Contents* and *Workflows* read and write
+  on this repository as the Dependabot secret `DEPENDABOT_PUSH_TOKEN`. Without it, CI does not re-run on the pushed
+  commit, and lockfile updates cannot be pushed at all.
 
 ### Documentation
 

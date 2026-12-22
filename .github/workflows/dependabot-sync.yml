@@ -1,0 +1,94 @@
+# Finishes Dependabot PRs that Dependabot cannot finish by itself, and pushes
+# the result back to the PR branch:
+#
+# - Go modules: Dependabot only updates the root go.mod. examples replaces
+#   github.com/nttcom/pola with ../, so a root bump can leave examples/go.mod
+#   untidy and the license reports stale, failing Go Lint, Vulnerability Scan
+#   and Third-Party License Check. Runs `make sync-deps`.
+# - GitHub Actions: the workflows pin actions by commit SHA, and actions.lock
+#   must hold an entry keyed by each pinned SHA. Runs `make actions-lock`, which
+#   is a no-op when Dependabot already updated the lockfile.
+#
+# Pushes made with GITHUB_TOKEN do not trigger other workflows, and GITHUB_TOKEN
+# cannot push changes under .github/workflows/ at all. Store a fine-grained
+# personal access token with Contents and Workflows read and write on this
+# repository as the Dependabot secret DEPENDABOT_PUSH_TOKEN. Without it, Go
+# module syncs still push but CI has to be re-run by hand, and lockfile syncs
+# fail to push.
+
+name: Dependabot Sync
+
+on:
+  pull_request:
+    branches:
+      - main
+      - develop
+    types:
+      - opened
+      - reopened
+      - synchronize
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    name: Sync Dependabot PR
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (startsWith(github.head_ref, 'dependabot/go_modules/') ||
+       startsWith(github.head_ref, 'dependabot/github_actions/'))
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.head_ref }}
+          # The push token is only handed to the final git push, never left
+          # in .git/config while make runs.
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Sync go.mod files and license reports
+        if: startsWith(github.head_ref, 'dependabot/go_modules/')
+        run: make sync-deps
+
+      - name: Sync actions.lock
+        if: startsWith(github.head_ref, 'dependabot/github_actions/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          gh extension install github/gh-actions-lock --pin "$(make -s print-ACTIONS_LOCK_VERSION)"
+          make actions-lock
+
+      - name: Commit and push
+        env:
+          PUSH_TOKEN: ${{ secrets.DEPENDABOT_PUSH_TOKEN || github.token }}
+          HAS_PUSH_TOKEN: ${{ secrets.DEPENDABOT_PUSH_TOKEN != '' }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          git add -- go.mod go.sum examples/go.mod examples/go.sum licenses/ .github/workflows/
+          if git diff --cached --quiet; then
+            echo "Nothing to sync."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "chore(deps): sync generated files for Dependabot update"
+          git push "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${HEAD_REF}"
+          if [ "$HAS_PUSH_TOKEN" != "true" ]; then
+            echo "::warning::Pushed with GITHUB_TOKEN, so CI will not re-run on the new commit. Set the DEPENDABOT_PUSH_TOKEN Dependabot secret, or re-run CI by hand."
+          fi

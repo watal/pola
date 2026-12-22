@@ -22,6 +22,9 @@ GOBGP_VERSION := $(shell go list -m -f '{{.Version}}' $(GOBGP_MODULE))
 # Go tools are pinned in go.mod.
 MARKDOWNLINT_VERSION ?= 0.49.1
 RUFF_VERSION         ?= 0.16.3
+# gh extension that generates and verifies .github/workflows/actions.lock.
+# Follows the verify action in ci.yml, which Dependabot keeps up to date.
+ACTIONS_LOCK_VERSION ?= $(shell sed -n 's|.*github/gh-actions-lock@[^ ]* *\#* *verify/\(v[0-9.]*\).*|\1|p' .github/workflows/ci.yml)
 
 # examples is a separate module, so use the root module's pinned tool versions explicitly.
 GOLANGCI_LINT_VERSION := $(shell go list -m -f '{{.Version}}' github.com/golangci/golangci-lint/v2)
@@ -45,6 +48,9 @@ LICENSES_OUTPUT_EXAMPLES  := licenses/THIRD_PARTY_LICENSES_EXAMPLES.md
 	lint-python \
 	lint-markdown \
 	lint-actions \
+	lint-actions-pin \
+	lint-actions-lock \
+	actions-lock \
 	vuln \
 	proto \
 	check-proto \
@@ -61,8 +67,10 @@ LICENSES_OUTPUT_EXAMPLES  := licenses/THIRD_PARTY_LICENSES_EXAMPLES.md
 	docs-setup \
 	docs-serve \
 	docs-build \
+	tidy \
 	licenses \
 	check-licenses \
+	sync-deps \
 	fetch-gobgp \
 	test-deps \
 	test-scenario \
@@ -85,8 +93,11 @@ setup: ## Install development tools required by this Makefile
 	@command -v go >/dev/null || (echo "Go is required: https://go.dev/dl/"; exit 1)
 	@command -v npm >/dev/null || (echo "npm is required (tested with npm 11.17.0): https://nodejs.org/"; exit 1)
 	@command -v uv >/dev/null || (echo "uv is required (tested with uv 0.12.0): https://docs.astral.sh/uv/getting-started/installation/"; exit 1)
+	@command -v gh >/dev/null || (echo "GitHub CLI is required: https://cli.github.com/"; exit 1)
 	npm install -g markdownlint-cli@$(MARKDOWNLINT_VERSION)
 	uv tool install ruff@$(RUFF_VERSION)
+	gh extension remove gh-actions-lock 2>/dev/null || true
+	gh extension install github/gh-actions-lock --pin $(ACTIONS_LOCK_VERSION)
 	@echo ""
 	@echo "Setup complete. Make sure this is in your PATH:"
 	@echo "  $$(npm config get prefix)/bin"
@@ -107,6 +118,7 @@ fix: fmt ## Apply automatic fixes
 	cd examples && go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run --fix --config=../.golangci.yml
 	ruff check --fix $(PYTHON_DIRS)
 	go tool pinact run -u
+	$(MAKE) actions-lock
 
 lint: lint-go lint-proto lint-python lint-markdown lint-actions ## Run every linter
 
@@ -127,9 +139,24 @@ lint-python: ## Lint and format-check Python code
 lint-markdown: ## Lint Markdown
 	markdownlint '**/*.md' --ignore '**/node_modules/**'
 
+lint-actions: lint-actions-pin lint-actions-lock ## Verify action SHA pins and .github/workflows/actions.lock
+
 # Verify SHA pins and their version comments without modifying workflows.
-lint-actions: ## Verify GitHub Actions are pinned to commit SHAs
+lint-actions-pin: ## Verify GitHub Actions are pinned to commit SHAs
 	go tool pinact run --check --verify
+
+# actions.lock records the commit, owner id and repository id of every action,
+# including the ones composite actions call in turn.
+lint-actions-lock: ## Verify .github/workflows/actions.lock covers every action and still verifies upstream
+	gh actions-lock --verify
+
+# gh actions-lock rewrites SHA pins to tags and keys the lockfile by tag.
+# actions-lock-sha pins the workflows back to the commits the lockfile just
+# recorded and re-keys the lockfile by those commits, then the result is verified.
+actions-lock: ## Regenerate .github/workflows/actions.lock after adding or changing a uses: entry
+	gh actions-lock --no-interactive
+	go run ./tools/actions-lock-sha .github/workflows/actions.lock
+	gh actions-lock --verify
 
 vuln: ## Report known vulnerabilities in dependencies
 	go tool govulncheck ./...
@@ -214,6 +241,15 @@ licenses: ## Generate third-party license files for the root, docs, and examples
 
 check-licenses: licenses ## Verify third-party license files are up to date
 	git diff --exit-code -- $(LICENSES_OUTPUT) $(LICENSES_OUTPUT_DOCS) $(LICENSES_OUTPUT_EXAMPLES)
+
+# examples replaces github.com/nttcom/pola with ../, so a root dependency bump
+# can require an examples/go.mod update. docs only holds Hugo modules, which
+# go mod tidy would drop, so it is left alone.
+tidy: ## Run go mod tidy in the root and examples modules
+	go mod tidy
+	cd examples && go mod tidy
+
+sync-deps: tidy licenses ## Bring go.mod files and license reports in line after a dependency update
 
 fetch-gobgp: ## Fetch gobgp/gobgpd binaries into test/bin
 	mkdir -p $(TEST_BIN_DIR)
